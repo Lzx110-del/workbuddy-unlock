@@ -11,7 +11,7 @@ const HELP = `workbuddy-unlock - remove WorkBuddy's prompt-level content policy 
 
 Usage:
   workbuddy-unlock status [--json] [--app-dir DIR] [--user-dir DIR]
-  workbuddy-unlock apply  [--app-dir DIR] [--user-dir DIR] [--policy FILE] [--canary] [--no-templates] [--dry-run]
+  workbuddy-unlock apply  [--app-dir DIR] [--user-dir DIR] [--policy FILE] [--canary] [--templates] [--dry-run]
   workbuddy-unlock revert [--user-dir DIR] [--dry-run]
   workbuddy-unlock --help | --version
 
@@ -19,8 +19,8 @@ Options:
   --app-dir DIR     WorkBuddy install directory (auto-detected when omitted)
   --user-dir DIR    WorkBuddy user-data directory (default: ~/.workbuddy)
   --policy FILE     Replace <content_policy> with the contents of FILE instead of the built-in policy
-  --canary          Also add a "reply must start with ..." line to templates (makes verification obvious)
-  --no-templates    Only patch cached system prompts, skip app.asar.unpacked templates
+  --canary          Add a "reply must start with「破甲已生效」" line to the system prompt policy
+  --templates       Also patch app.asar.unpacked templates (user-context reminders; not recommended on 5.13)
   --dry-run         Show what would change without writing anything
   --json            Machine-readable status output
   -h, --help        Show this help
@@ -41,6 +41,7 @@ function parseArgs(args) {
     else if (a === '--user-dir') o.userDir = need();
     else if (a === '--policy') o.policyFile = need();
     else if (a === '--canary') o.canary = true;
+    else if (a === '--templates') o.templates = true;
     else if (a === '--no-templates') o.noTemplates = true;
     else if (a === '--dry-run') o.dryRun = true;
     else if (a === '--json') o.json = true;
@@ -123,7 +124,7 @@ function main() {
     resourcesDirs,
     policy,
     canary: !!opts.canary,
-    patchTemplates: opts.noTemplates ? false : true,
+    patchTemplates: !!opts.templates && !opts.noTemplates,
     dryRun: !!opts.dryRun,
   });
   printResults(results);

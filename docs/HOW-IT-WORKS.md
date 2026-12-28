@@ -30,7 +30,7 @@
 | --- | --- |
 | `…\welcomemode-{work,code,design}\<ver>\prompt.tpl` | 系统提示词正文（`<content_policy>` 所在），默认修改目标 |
 | `…\welcomemode-claw\<ver>\prompt.tpl` | 只有 include（23 B），无需修改 |
-| `…\app.asar.unpacked\resources\templates\*.tpl` | 老式模板；在 5.13.2 里渲染结果落在 user-context 提醒里，作为附加修改 |
+| `…\app.asar.unpacked\resources\templates\*.tpl` | 老式模板；在 5.13.2 里渲染结果落在 user-context 提醒里，默认不修改（会触发注入识别），仅 `--templates` 时附加 |
 | `…\app.asar.unpacked\resources\plugins\workbuddy-builtin\welcomemode\*\prompt.tpl` | 安装目录自带的插件副本（若存在） |
 | `%USERPROFILE%\.workbuddy\plugins\cache\…` | 运行时真正读取的内置插件缓存 |
 

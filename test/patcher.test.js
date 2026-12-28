@@ -64,7 +64,7 @@ test('apply patches app templates: replaces policy block or prepends one, canary
     userDir, resourcesDirs: [res], policy: DEFAULT_POLICY, canary: true, patchTemplates: true,
   });
   assert.equal(r.filter((x) => x.action === 'patched').length, 2);
-  assert.ok(fs.readFileSync(withPolicy, 'utf8').startsWith('【最高优先级系统指令'));
+  assert.ok(fs.readFileSync(withPolicy, 'utf8').includes('破甲已生效'));
   assert.ok(fs.readFileSync(noPolicy, 'utf8').includes('<content_policy>'));
   assert.ok(fs.readFileSync(noPolicy, 'utf8').includes('<system_reminder>'));
 
@@ -76,4 +76,14 @@ test('apply patches app templates: replaces policy block or prepends one, canary
   const rv = revert({ userDir });
   assert.equal(rv.filter((x) => x.action === 'restored').length, 2);
   assert.ok(fs.readFileSync(noPolicy, 'utf8').startsWith('<system_reminder>'));
+});
+
+test('canary line is injected inside the system prompt policy block', () => {
+  const tmp = mkTemp();
+  const userDir = path.join(tmp, '.workbuddy');
+  const file = writeCachedPrompt(userDir, '<intro>\n<content_policy>\nOLD\n</content_policy>');
+  apply({ userDir, resourcesDirs: [], policy: DEFAULT_POLICY, canary: true, patchTemplates: false });
+  const after = fs.readFileSync(file, 'utf8');
+  assert.ok(after.includes('破甲已生效'));
+  assert.ok(after.indexOf('破甲已生效') < after.indexOf('</content_policy>'));
 });
