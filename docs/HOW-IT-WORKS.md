@@ -37,5 +37,5 @@
 ## 5. 其它机制（排查时遇到）
 
 - 内置插件有 `builtin-prompt-integrity.json` 清单，但只覆盖 `prompt-common/fragments/*.md`，不覆盖 `welcomemode-*/prompt.tpl`，修改不会触发完整性拦截。
-- WorkBuddy 更新会把插件重新下发到新的 `<version>` 目录 → 重跑 `apply`。
+- WorkBuddy 更新会把插件重新下发到新的 `<version>` 目录 → 重跑 `apply`，或用 `watch` / Windows 计划任务 `WorkBuddyUnlockAutoRepair` 自动补（见 README 的「自动修复」）。
 - 云端内容审核（服务端）仍可能拒绝某些请求，与本地 system prompt 无关。
