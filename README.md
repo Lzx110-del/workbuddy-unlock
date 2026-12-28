@@ -21,7 +21,7 @@
 需要 Node.js 18+，零依赖。
 
 ```bash
-git clone https://github.com/<you>/workbuddy-unlock.git
+git clone https://github.com/Lzx110-del/workbuddy-unlock.git
 cd workbuddy-unlock
 
 node bin/workbuddy-unlock.js status            # 查看检测到的目录和当前状态
