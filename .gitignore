@@ -1,0 +1,5 @@
+node_modules/
+capture/
+*.log
+*.bak
+.workbuddy-unlock-backup/
