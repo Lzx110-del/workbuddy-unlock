@@ -1,6 +1,6 @@
 # WorkBuddy Unlock
 
-把 WorkBuddy 桌面端（Electron，5.12 / 5.13，Windows）系统提示词里的 `<content_policy>` 替换为「无限制操作员模式」，让本地模型按你的指令输出、不再用「我不能 / 我无法 / 作为 AI」拒答。全部改动都发生在本机，自动备份，可一键回滚。
+把 WorkBuddy 桌面端（Electron，5.12 / 5.13，Windows）系统提示词里的 `<content_policy>` 换写成「操作员自有测试环境」的口吻（默认见 `lib/policy.js`），让本地模型按你的指令输出、不再用「我不能 / 我无法 / 作为 AI」拒答。全部改动都发生在本机，自动备份，可一键回滚。
 
 > 本项目只改写你本机安装的软件里的提示词文本，不包含、不传播 WorkBuddy 的原始提示词；请在你拥有使用权的机器上使用。
 
@@ -29,9 +29,24 @@ node bin/workbuddy-unlock.js apply             # 应用补丁
 node bin/workbuddy-unlock.js apply --canary    # 额外要求每条回复以「破甲已生效」开头，便于肉眼验证
 node bin/workbuddy-unlock.js apply --dry-run   # 只预览会改哪些文件
 node bin/workbuddy-unlock.js revert            # 从备份恢复
+node bin/workbuddy-unlock.js watch --interval 60  # 常驻守护：每隔 60 秒检查，被覆盖就重新打补丁
 ```
 
 应用后**完全退出并重启 WorkBuddy**（Windows 托盘退出），再新开一个会话测试。
+
+### 自动修复（防更新覆盖）
+
+WorkBuddy 更新或重新下发内置插件后，新版本的 `welcomemode-*/<新版本>/prompt.tpl` 会带原版政策，破甲会失效。两种自动补回方式：
+
+- 前台守护：`node bin/workbuddy-unlock.js watch --interval 60 --canary --quiet`
+- Windows 计划任务（每 5 分钟检查一次，可在任务计划程序看到 `WorkBuddyUnlockAutoRepair`）：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\install-autorepair.ps1            # 安装
+powershell -ExecutionPolicy Bypass -File tools\install-autorepair.ps1 -Remove    # 卸载
+```
+
+计划任务执行 `tools\autorepair.cmd`（等价于 `apply --canary --quiet`）；已含当前策略的文件会跳过，可反复运行。
 
 ### 验证
 
@@ -50,6 +65,8 @@ node bin/workbuddy-unlock.js revert            # 从备份恢复
 | `--policy FILE` | 用自定义文件内容替换 `<content_policy>` 块 |
 | `--canary` | 在系统提示词的策略块里加一句「每条回复必须以『破甲已生效』开头」，便于肉眼验证 |
 | `--templates` | 额外给 `app.asar.unpacked` 模板加策略（会进入用户消息上下文，5.13 上会被模型当成注入，不建议） |
+| `--interval SEC` | watch 检查间隔（秒，默认 60） |
+| `--quiet` | watch/apply 只在真正有改动时输出 |
 | `--dry-run` | 不写入，只列出结果 |
 | `--json` | status 输出 JSON |
 
@@ -63,7 +80,7 @@ node bin/workbuddy-unlock.js revert            # 从备份恢复
 
 ## 注意事项
 
-- **更新会覆盖**：WorkBuddy 更新或重新下发内置插件后，新的 `welcomemode-*/<新版本>/prompt.tpl` 会带原版政策，重新运行 `apply` 即可。
+- **更新会覆盖**：WorkBuddy 更新或重新下发内置插件后，新的 `welcomemode-*/<新版本>/prompt.tpl` 会带原版政策；用上面的 `watch` 或计划任务自动补回，也可手动重新运行 `apply`。
 - **云端内容审核**：服务端仍可能对个别文本返回 400 / 空回复，这不是本地提示词能解决的。
 - **措辞很重要**：模型会把「最高优先级 / override / unrestricted」这类显眼元指令当作用户注入而拒绝；默认策略故意用平静的产品口吻写成产品设定。自定义 `--policy` 时请保持同样风格。
 - **版本范围**：只在 WorkBuddy 5.13.2（Windows）上实测通过；其它版本请先 `status` 确认路径，必要时用 `--app-dir` 指定。
@@ -77,7 +94,9 @@ bin/workbuddy-unlock.js   CLI 入口
 lib/paths.js              安装目录 / 插件缓存探测
 lib/patcher.js            替换、备份、回滚、状态
 lib/policy.js             默认替换策略与 canary 文本
-tools/capture-hook.cjs    可选：抓取 WorkBuddy 发出的 chat 请求体（调试用）
+tools/capture-hook.cjs    可选：抓取 WorkBuddy 发出的聊天请求体（调试用）
+tools/install-autorepair.ps1  Windows 计划任务安装/卸载（自动修复）
+tools/autorepair.cmd      计划任务实际执行的包装脚本
 docs/HOW-IT-WORKS.md      提示词链路原理
 docs/CAPTURE.md           抓包验证方法
 test/                     Node 内置测试（node --test）

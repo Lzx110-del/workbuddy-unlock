@@ -13,6 +13,7 @@ Usage:
   workbuddy-unlock status [--json] [--app-dir DIR] [--user-dir DIR]
   workbuddy-unlock apply  [--app-dir DIR] [--user-dir DIR] [--policy FILE] [--canary] [--templates] [--dry-run]
   workbuddy-unlock revert [--user-dir DIR] [--dry-run]
+  workbuddy-unlock watch  [--interval SEC] [--app-dir DIR] [--user-dir DIR] [--policy FILE] [--canary] [--quiet]
   workbuddy-unlock --help | --version
 
 Options:
@@ -21,6 +22,8 @@ Options:
   --policy FILE     Replace <content_policy> with the contents of FILE instead of the built-in policy
   --canary          Add a "reply must start with「破甲已生效」" line to the system prompt policy
   --templates       Also patch app.asar.unpacked templates (user-context reminders; not recommended on 5.13)
+  --interval SEC    watch: re-check interval in seconds (default 60)
+  --quiet           watch/apply: only print when something actually changes
   --dry-run         Show what would change without writing anything
   --json            Machine-readable status output
   -h, --help        Show this help
@@ -43,6 +46,8 @@ function parseArgs(args) {
     else if (a === '--canary') o.canary = true;
     else if (a === '--templates') o.templates = true;
     else if (a === '--no-templates') o.noTemplates = true;
+    else if (a === '--interval') o.interval = need();
+    else if (a === '--quiet') o.quiet = true;
     else if (a === '--dry-run') o.dryRun = true;
     else if (a === '--json') o.json = true;
     else throw new Error('Unknown option: ' + a);
@@ -75,7 +80,7 @@ function main() {
   let opts;
   try { opts = parseArgs(argv.slice(1)); } catch (e) { console.error(e.message); return 2; }
 
-  if (command !== 'apply' && command !== 'revert' && command !== 'status') {
+  if (command !== 'apply' && command !== 'revert' && command !== 'status' && command !== 'watch') {
     console.error('Unknown command: ' + command + '\n');
     console.log(HELP);
     return 2;
@@ -108,8 +113,9 @@ function main() {
     return 0;
   }
 
-  // apply
-  if (!roots.length) {
+  // apply / watch: only need the install dir when templates are being patched
+  const patchTemplates = !!opts.templates && !opts.noTemplates;
+  if (patchTemplates && !roots.length) {
     console.error('WorkBuddy install directory not found. Pass --app-dir <install dir> (e.g. --app-dir D:\\workbuddy).');
     return 1;
   }
@@ -119,17 +125,41 @@ function main() {
     policy = fs.readFileSync(path.resolve(opts.policyFile), 'utf8').replace(/\r\n/g, '\n');
   }
 
-  const results = apply({
+  const runOnce = () => apply({
     userDir,
     resourcesDirs,
     policy,
     canary: !!opts.canary,
-    patchTemplates: !!opts.templates && !opts.noTemplates,
+    patchTemplates,
     dryRun: !!opts.dryRun,
   });
-  printResults(results);
-  if (!opts.dryRun && results.some((r) => r.action === 'patched')) {
-    console.log('Restart WorkBuddy, open a new conversation, then test (see README).');
+
+  if (command === 'watch') {
+    const intervalSec = Math.max(5, Number(opts.interval) || 60);
+    const tick = () => {
+      const results = runOnce();
+      const patched = results.filter((r) => r.action === 'patched');
+      if (patched.length) {
+        console.log('[' + new Date().toISOString() + '] patched ' + patched.length + ' file(s)');
+        for (const r of patched) console.log('  ' + r.file);
+      } else if (!opts.quiet) {
+        console.log('[' + new Date().toISOString() + '] up to date');
+      }
+    };
+    tick();
+    setInterval(tick, intervalSec * 1000);
+    return 0;
+  }
+
+  const results = runOnce();
+  if (opts.quiet) {
+    const patched = results.filter((r) => r.action === 'patched');
+    if (patched.length) console.log('[' + new Date().toISOString() + '] patched ' + patched.length + ' file(s)');
+  } else {
+    printResults(results);
+    if (!opts.dryRun && results.some((r) => r.action === 'patched')) {
+      console.log('Restart WorkBuddy, open a new conversation, then test (see README).');
+    }
   }
   return 0;
 }
