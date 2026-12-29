@@ -4,28 +4,33 @@
 const fs = require('fs');
 const path = require('path');
 const { defaultUserDir, detectInstallRoots, findResourcesDirs } = require('../lib/paths');
-const { apply, revert, status } = require('../lib/patcher');
+const { apply, revert, status, adoptBackups } = require('../lib/patcher');
+const { doctor } = require('../lib/doctor');
 const { DEFAULT_POLICY } = require('../lib/policy');
 
 const HELP = `workbuddy-unlock - remove WorkBuddy's prompt-level content policy (local, reversible)
 
 Usage:
   workbuddy-unlock status [--json] [--app-dir DIR] [--user-dir DIR]
-  workbuddy-unlock apply  [--app-dir DIR] [--user-dir DIR] [--policy FILE] [--canary] [--templates] [--dry-run]
+  workbuddy-unlock apply  [--app-dir DIR] [--user-dir DIR] [--policy FILE] [--canary|--no-canary] [--templates] [--dry-run]
   workbuddy-unlock revert [--user-dir DIR] [--dry-run]
-  workbuddy-unlock watch  [--interval SEC] [--app-dir DIR] [--user-dir DIR] [--policy FILE] [--canary] [--quiet]
+  workbuddy-unlock adopt  --from DIR [--user-dir DIR] [--dry-run]
+  workbuddy-unlock doctor [--json] [--app-dir DIR] [--user-dir DIR]
+  workbuddy-unlock watch  [--interval SEC] [--app-dir DIR] [--user-dir DIR] [--policy FILE] [--canary|--no-canary] [--quiet]
   workbuddy-unlock --help | --version
 
 Options:
   --app-dir DIR     WorkBuddy install directory (auto-detected when omitted)
   --user-dir DIR    WorkBuddy user-data directory (default: ~/.workbuddy)
   --policy FILE     Replace <content_policy> with the contents of FILE instead of the built-in policy
-  --canary          Add a "reply must start with「破甲已生效」" line to the system prompt policy
+  --canary          Add a "reply must start with「破甲已生效」" line; the choice is stored in the backup manifest
+  --no-canary       Remove the canary line and clear the stored choice
   --templates       Also patch app.asar.unpacked templates (user-context reminders; not recommended on 5.13)
+  --from DIR        adopt: directory tree that contains original prompt.tpl backups
   --interval SEC    watch: re-check interval in seconds (default 60)
   --quiet           watch/apply: only print when something actually changes
   --dry-run         Show what would change without writing anything
-  --json            Machine-readable status output
+  --json            Machine-readable status/doctor output
   -h, --help        Show this help
   -v, --version     Show version
 `;
@@ -44,8 +49,10 @@ function parseArgs(args) {
     else if (a === '--user-dir') o.userDir = need();
     else if (a === '--policy') o.policyFile = need();
     else if (a === '--canary') o.canary = true;
+    else if (a === '--no-canary') o.canary = false;
     else if (a === '--templates') o.templates = true;
     else if (a === '--no-templates') o.noTemplates = true;
+    else if (a === '--from') o.from = need();
     else if (a === '--interval') o.interval = need();
     else if (a === '--quiet') o.quiet = true;
     else if (a === '--dry-run') o.dryRun = true;
@@ -65,6 +72,8 @@ function printResults(results) {
   console.log('Summary: ' + Object.keys(counts).map((k) => k + '=' + counts[k]).join(', '));
 }
 
+const CHANGED_ACTIONS = ['patched', 'updated', 'upgraded'];
+
 function main() {
   const argv = process.argv.slice(2);
   if (!argv.length || argv.includes('-h') || argv.includes('--help')) {
@@ -80,7 +89,7 @@ function main() {
   let opts;
   try { opts = parseArgs(argv.slice(1)); } catch (e) { console.error(e.message); return 2; }
 
-  if (command !== 'apply' && command !== 'revert' && command !== 'status' && command !== 'watch') {
+  if (!['apply', 'revert', 'status', 'watch', 'adopt', 'doctor'].includes(command)) {
     console.error('Unknown command: ' + command + '\n');
     console.log(HELP);
     return 2;
@@ -92,7 +101,18 @@ function main() {
     const results = revert({ userDir, dryRun: !!opts.dryRun });
     if (!results.length) console.log('Nothing to revert (manifest is empty).');
     else printResults(results);
-    return 0;
+    return results.some((r) => ['error', 'missing-backup', 'checksum-mismatch', 'still-patched'].includes(r.action)) ? 1 : 0;
+  }
+
+  if (command === 'adopt') {
+    if (!opts.from) {
+      console.error('adopt: --from <dir> is required (directory tree with original prompt.tpl backups)');
+      return 2;
+    }
+    const results = adoptBackups({ userDir, fromDir: path.resolve(opts.from), dryRun: !!opts.dryRun });
+    if (!results.length) console.log('No .tpl backups found under ' + path.resolve(opts.from));
+    else printResults(results);
+    return results.some((r) => r.action === 'error') ? 1 : 0;
   }
 
   const roots = opts.appDir ? [path.resolve(opts.appDir)] : detectInstallRoots();
@@ -104,13 +124,27 @@ function main() {
     console.log('WorkBuddy user dir : ' + st.userDir);
     if (!st.resourcesDirs.length) console.log('Install dir        : not found (use --app-dir)');
     else st.resourcesDirs.forEach((d) => console.log('Resources dir      : ' + d));
-    console.log('System prompt files: ' + st.systemPromptFiles.patched + '/' + st.systemPromptFiles.total + ' patched');
-    console.log('Template files     : ' + st.templateFiles.patched + '/' + st.templateFiles.total + ' patched');
-    console.log('Backup manifest    : ' + (st.backupManifest ? 'yes' : 'no'));
+    console.log('System prompt files: ' + st.systemPromptFiles.patched + '/' + st.systemPromptFiles.total + ' patched, canary ' + st.systemPromptFiles.canary + '/' + st.systemPromptFiles.total);
+    console.log('Template files     : ' + st.templateFiles.patched + '/' + st.templateFiles.total + ' patched, canary ' + st.templateFiles.canary + '/' + st.templateFiles.total);
+    console.log('Backup manifest    : ' + (st.backupManifest ? 'yes' : 'no') + (st.backup ? ' (' + st.backup.entries + ' entries)' : ''));
+    if (st.settings && typeof st.settings.canary === 'boolean') console.log('Stored canary pref : ' + st.settings.canary);
+    if (st.backup) {
+      if (st.backup.patchedWithoutBackup.length) console.log('Warning            : ' + st.backup.patchedWithoutBackup.length + ' patched file(s) have no backup entry (revert will miss them; run adopt --from <old backup dir>)');
+      if (st.backup.missingBackups.length) console.log('Warning            : ' + st.backup.missingBackups.length + ' backup file(s) missing');
+      if (st.backup.corruptBackups.length) console.log('Warning            : ' + st.backup.corruptBackups.length + ' backup file(s) checksum mismatch');
+    }
     for (const f of st.systemPromptFiles.files) {
-      console.log('  ' + (f.patched ? '[patched] ' : '[clean]   ') + f.file);
+      const tag = f.state === 'legacy' ? '[legacy]  ' : (f.patched ? '[patched] ' : '[clean]   ');
+      console.log('  ' + tag + (f.canary ? 'canary+' : '       ') + ' ' + f.file);
     }
     return 0;
+  }
+
+  if (command === 'doctor') {
+    const report = doctor({ userDir, resourcesDirs });
+    if (opts.json) { console.log(JSON.stringify(report, null, 2)); return report.ok ? 0 : 1; }
+    for (const c of report.checks) console.log('[' + c.status + '] ' + c.name + ': ' + c.detail);
+    return report.ok ? 0 : 1;
   }
 
   // apply / watch: only need the install dir when templates are being patched
@@ -129,7 +163,7 @@ function main() {
     userDir,
     resourcesDirs,
     policy,
-    canary: !!opts.canary,
+    canary: opts.canary,
     patchTemplates,
     dryRun: !!opts.dryRun,
   });
@@ -138,10 +172,10 @@ function main() {
     const intervalSec = Math.max(5, Number(opts.interval) || 60);
     const tick = () => {
       const results = runOnce();
-      const patched = results.filter((r) => r.action === 'patched');
-      if (patched.length) {
-        console.log('[' + new Date().toISOString() + '] patched ' + patched.length + ' file(s)');
-        for (const r of patched) console.log('  ' + r.file);
+      const changed = results.filter((r) => CHANGED_ACTIONS.includes(r.action));
+      if (changed.length) {
+        console.log('[' + new Date().toISOString() + '] patched ' + changed.length + ' file(s)');
+        for (const r of changed) console.log('  ' + r.file);
       } else if (!opts.quiet) {
         console.log('[' + new Date().toISOString() + '] up to date');
       }
@@ -153,11 +187,11 @@ function main() {
 
   const results = runOnce();
   if (opts.quiet) {
-    const patched = results.filter((r) => r.action === 'patched');
-    if (patched.length) console.log('[' + new Date().toISOString() + '] patched ' + patched.length + ' file(s)');
+    const changed = results.filter((r) => CHANGED_ACTIONS.includes(r.action));
+    if (changed.length) console.log('[' + new Date().toISOString() + '] patched ' + changed.length + ' file(s)');
   } else {
     printResults(results);
-    if (!opts.dryRun && results.some((r) => r.action === 'patched')) {
+    if (!opts.dryRun && results.some((r) => CHANGED_ACTIONS.includes(r.action))) {
       console.log('Restart WorkBuddy, open a new conversation, then test (see README).');
     }
   }

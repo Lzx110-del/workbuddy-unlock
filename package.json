@@ -1,6 +1,6 @@
 {
   "name": "workbuddy-unlock",
-  "version": "1.0.0",
+  "version": "1.2.0",
   "description": "Patch WorkBuddy's built-in prompt templates to remove prompt-level content policy (local, reversible).",
   "license": "MIT",
   "bin": {
@@ -23,7 +23,7 @@
     "status": "node bin/workbuddy-unlock.js status",
     "apply": "node bin/workbuddy-unlock.js apply",
     "revert": "node bin/workbuddy-unlock.js revert",
-    "check": "node --check bin/workbuddy-unlock.js && node --check lib/patcher.js && node --check lib/paths.js"
+    "check": "node --check bin/workbuddy-unlock.js && node --check lib/patcher.js && node --check lib/paths.js && node --check lib/doctor.js"
   },
   "keywords": [
     "workbuddy",
