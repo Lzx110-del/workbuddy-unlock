@@ -46,7 +46,7 @@ powershell -ExecutionPolicy Bypass -File tools\install-autorepair.ps1           
 powershell -ExecutionPolicy Bypass -File tools\install-autorepair.ps1 -Remove    # 卸载
 ```
 
-计划任务执行 `tools\autorepair.cmd`（等价于 `apply --canary --quiet`）；已含当前策略的文件会跳过，可反复运行。
+计划任务直接以隐藏窗口运行 `node.exe <cli> apply --canary --quiet`（不使用 `.cmd` 包装，不弹黑窗）；已含当前策略的文件会跳过，可反复运行。
 
 ### 验证
 
@@ -96,7 +96,7 @@ lib/patcher.js            替换、备份、回滚、状态
 lib/policy.js             默认替换策略与 canary 文本
 tools/capture-hook.cjs    可选：抓取 WorkBuddy 发出的聊天请求体（调试用）
 tools/install-autorepair.ps1  Windows 计划任务安装/卸载（自动修复）
-tools/autorepair.cmd      计划任务实际执行的包装脚本
+tools/autorepair.cmd      手动运行用的包装脚本（可选，计划任务不经过它）
 docs/HOW-IT-WORKS.md      提示词链路原理
 docs/CAPTURE.md           抓包验证方法
 test/                     Node 内置测试（node --test）
