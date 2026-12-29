@@ -4,8 +4,10 @@
 const fs = require('fs');
 const path = require('path');
 const { defaultUserDir, detectInstallRoots, findResourcesDirs } = require('../lib/paths');
-const { apply, revert, status, adoptBackups } = require('../lib/patcher');
+const { apply, revert, status, adoptBackups, prune } = require('../lib/patcher');
 const { doctor } = require('../lib/doctor');
+const { verify } = require('../lib/verify');
+const { audit } = require('../lib/audit');
 const { DEFAULT_POLICY } = require('../lib/policy');
 
 const HELP = `workbuddy-unlock - remove WorkBuddy's prompt-level content policy (local, reversible)
@@ -15,6 +17,9 @@ Usage:
   workbuddy-unlock apply  [--app-dir DIR] [--user-dir DIR] [--policy FILE] [--canary|--no-canary] [--templates] [--dry-run]
   workbuddy-unlock revert [--user-dir DIR] [--dry-run]
   workbuddy-unlock adopt  --from DIR [--user-dir DIR] [--dry-run]
+  workbuddy-unlock verify [--capture FILE|DIR] [--json] [--app-dir DIR] [--user-dir DIR]
+  workbuddy-unlock audit  [--json] [--app-dir DIR] [--user-dir DIR]
+  workbuddy-unlock prune  [--dry-run] [--user-dir DIR]
   workbuddy-unlock doctor [--json] [--app-dir DIR] [--user-dir DIR]
   workbuddy-unlock watch  [--interval SEC] [--app-dir DIR] [--user-dir DIR] [--policy FILE] [--canary|--no-canary] [--quiet]
   workbuddy-unlock --help | --version
@@ -27,6 +32,7 @@ Options:
   --no-canary       Remove the canary line and clear the stored choice
   --templates       Also patch app.asar.unpacked templates (user-context reminders; not recommended on 5.13)
   --from DIR        adopt: directory tree that contains original prompt.tpl backups
+  --capture FILE|DIR verify: capture-hook request dump (a directory uses its newest *.json)
   --interval SEC    watch: re-check interval in seconds (default 60)
   --quiet           watch/apply: only print when something actually changes
   --dry-run         Show what would change without writing anything
@@ -53,6 +59,7 @@ function parseArgs(args) {
     else if (a === '--templates') o.templates = true;
     else if (a === '--no-templates') o.noTemplates = true;
     else if (a === '--from') o.from = need();
+    else if (a === '--capture') o.capture = need();
     else if (a === '--interval') o.interval = need();
     else if (a === '--quiet') o.quiet = true;
     else if (a === '--dry-run') o.dryRun = true;
@@ -89,7 +96,7 @@ function main() {
   let opts;
   try { opts = parseArgs(argv.slice(1)); } catch (e) { console.error(e.message); return 2; }
 
-  if (!['apply', 'revert', 'status', 'watch', 'adopt', 'doctor'].includes(command)) {
+  if (!['apply', 'revert', 'status', 'watch', 'adopt', 'doctor', 'verify', 'audit', 'prune'].includes(command)) {
     console.error('Unknown command: ' + command + '\n');
     console.log(HELP);
     return 2;
@@ -138,6 +145,38 @@ function main() {
       console.log('  ' + tag + (f.canary ? 'canary+' : '       ') + ' ' + f.file);
     }
     return 0;
+  }
+
+  if (command === 'verify') {
+    const report = verify({ userDir, resourcesDirs, capture: opts.capture ? path.resolve(opts.capture) : null });
+    if (opts.json) { console.log(JSON.stringify(report, null, 2)); return report.ok ? 0 : 1; }
+    for (const c of report.checks) console.log('[' + c.status + '] ' + c.name + ': ' + c.detail);
+    return report.ok ? 0 : 1;
+  }
+
+  if (command === 'audit') {
+    const report = audit({ userDir, resourcesDirs });
+    if (opts.json) { console.log(JSON.stringify(report, null, 2)); return 0; }
+    console.log('Prompt files   : ' + report.promptFiles.total + ' total, ' + report.promptFiles.current + ' current, ' + report.promptFiles.legacy + ' legacy, ' + report.promptFiles.clean + ' clean');
+    console.log('Policy blocks  : ' + report.policyBlocks.total + ' across cached prompts' + (report.policyBlocks.multiple.length ? ' (' + report.policyBlocks.multiple.length + ' file(s) with != 1 block)' : ''));
+    if (!report.guardSections.length) {
+      console.log('Residual guard sections: none outside <content_policy>');
+    } else {
+      console.log('Residual guard sections outside <content_policy> (still in the prompt):');
+      for (const g of report.guardSections) {
+        console.log('  ' + g.tag.padEnd(30) + String(g.hits).padStart(3) + ' line(s)  e.g. ' + g.sample.replace(/\s+/g, ' ').slice(0, 110));
+      }
+    }
+    return 0;
+  }
+
+  if (command === 'prune') {
+    const report = prune({ userDir, dryRun: !!opts.dryRun });
+    console.log((report.dryRun ? '[dry-run] ' : '') + 'kept ' + report.kept + ' manifest entr' + (report.kept === 1 ? 'y' : 'ies') + '; ' + report.removedEntries.length + ' stale ' + (report.removedEntries.length === 1 ? 'entry' : 'entries') + '; ' + report.removedBackups.length + ' unreferenced backup file(s)' + (report.dryRun ? ' would be removed' : ' removed'));
+    for (const f of report.removedEntries) console.log('  stale entry: ' + f);
+    for (const f of report.removedBackups) console.log('  backup: ' + f);
+    for (const er of report.errors) console.log('  error: ' + er.file + ' (' + er.error + ')');
+    return report.errors.length ? 1 : 0;
   }
 
   if (command === 'doctor') {
