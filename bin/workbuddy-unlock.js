@@ -8,26 +8,31 @@ const { apply, revert, status, adoptBackups, prune } = require('../lib/patcher')
 const { doctor } = require('../lib/doctor');
 const { verify } = require('../lib/verify');
 const { audit } = require('../lib/audit');
-const { DEFAULT_POLICY } = require('../lib/policy');
+const { listPresets, getPreset } = require('../lib/presets');
 
 const HELP = `workbuddy-unlock - remove WorkBuddy's prompt-level content policy (local, reversible)
 
 Usage:
   workbuddy-unlock status [--json] [--app-dir DIR] [--user-dir DIR]
-  workbuddy-unlock apply  [--app-dir DIR] [--user-dir DIR] [--policy FILE] [--canary|--no-canary] [--templates] [--dry-run]
+  workbuddy-unlock apply  [--app-dir DIR] [--user-dir DIR] [--policy FILE | --preset NAME] [--supplement|--no-supplement] [--canary|--no-canary] [--templates] [--dry-run]
   workbuddy-unlock revert [--user-dir DIR] [--dry-run]
   workbuddy-unlock adopt  --from DIR [--user-dir DIR] [--dry-run]
   workbuddy-unlock verify [--capture FILE|DIR] [--json] [--app-dir DIR] [--user-dir DIR]
   workbuddy-unlock audit  [--json] [--app-dir DIR] [--user-dir DIR]
   workbuddy-unlock prune  [--dry-run] [--user-dir DIR]
   workbuddy-unlock doctor [--json] [--app-dir DIR] [--user-dir DIR]
-  workbuddy-unlock watch  [--interval SEC] [--app-dir DIR] [--user-dir DIR] [--policy FILE] [--canary|--no-canary] [--quiet]
+  workbuddy-unlock watch  [--interval SEC] [--app-dir DIR] [--user-dir DIR] [--policy FILE | --preset NAME] [--supplement|--no-supplement] [--canary|--no-canary] [--quiet]
+  workbuddy-unlock apply  --list-presets
   workbuddy-unlock --help | --version
 
 Options:
   --app-dir DIR     WorkBuddy install directory (auto-detected when omitted)
   --user-dir DIR    WorkBuddy user-data directory (default: ~/.workbuddy)
-  --policy FILE     Replace <content_policy> with the contents of FILE instead of the built-in policy
+  --policy FILE     Replace <content_policy> with the contents of FILE (remembered in the manifest)
+  --preset NAME     Use a built-in wording preset (run --list-presets); remembered in the manifest
+  --list-presets    Print the built-in presets and exit
+  --supplement      Add a line saying the prompt's other guard sections are product defaults (remembered)
+  --no-supplement   Remove that line and clear the stored choice
   --canary          Add a "reply must start with「破甲已生效」" line; the choice is stored in the backup manifest
   --no-canary       Remove the canary line and clear the stored choice
   --templates       Also patch app.asar.unpacked templates (user-context reminders; not recommended on 5.13)
@@ -54,6 +59,10 @@ function parseArgs(args) {
     if (a === '--app-dir') o.appDir = need();
     else if (a === '--user-dir') o.userDir = need();
     else if (a === '--policy') o.policyFile = need();
+    else if (a === '--preset') o.preset = need();
+    else if (a === '--list-presets') o.listPresets = true;
+    else if (a === '--supplement') o.supplement = true;
+    else if (a === '--no-supplement') o.supplement = false;
     else if (a === '--canary') o.canary = true;
     else if (a === '--no-canary') o.canary = false;
     else if (a === '--templates') o.templates = true;
@@ -92,9 +101,20 @@ function main() {
     console.log(require('../package.json').version);
     return 0;
   }
+  if (argv.includes('--list-presets')) {
+    for (const p of listPresets()) console.log(p.name.padEnd(10) + p.description);
+    return 0;
+  }
 
   let opts;
   try { opts = parseArgs(argv.slice(1)); } catch (e) { console.error(e.message); return 2; }
+  if (opts.policyFile && opts.preset) {
+    console.error('Use either --policy or --preset, not both.');
+    return 2;
+  }
+  if (opts.preset) {
+    try { getPreset(opts.preset); } catch (e) { console.error(e.message); return 2; }
+  }
 
   if (!['apply', 'revert', 'status', 'watch', 'adopt', 'doctor', 'verify', 'audit', 'prune'].includes(command)) {
     console.error('Unknown command: ' + command + '\n');
@@ -131,10 +151,11 @@ function main() {
     console.log('WorkBuddy user dir : ' + st.userDir);
     if (!st.resourcesDirs.length) console.log('Install dir        : not found (use --app-dir)');
     else st.resourcesDirs.forEach((d) => console.log('Resources dir      : ' + d));
-    console.log('System prompt files: ' + st.systemPromptFiles.patched + '/' + st.systemPromptFiles.total + ' patched, canary ' + st.systemPromptFiles.canary + '/' + st.systemPromptFiles.total);
-    console.log('Template files     : ' + st.templateFiles.patched + '/' + st.templateFiles.total + ' patched, canary ' + st.templateFiles.canary + '/' + st.templateFiles.total);
+    console.log('System prompt files: ' + st.systemPromptFiles.patched + '/' + st.systemPromptFiles.total + ' patched, canary ' + st.systemPromptFiles.canary + '/' + st.systemPromptFiles.total + ', supplement ' + (st.systemPromptFiles.supplement || 0) + '/' + st.systemPromptFiles.total);
+    console.log('Template files     : ' + st.templateFiles.patched + '/' + st.templateFiles.total + ' patched, canary ' + st.templateFiles.canary + '/' + st.templateFiles.total + ', supplement ' + (st.templateFiles.supplement || 0) + '/' + st.templateFiles.total);
     console.log('Backup manifest    : ' + (st.backupManifest ? 'yes' : 'no') + (st.backup ? ' (' + st.backup.entries + ' entries)' : ''));
-    if (st.settings && typeof st.settings.canary === 'boolean') console.log('Stored canary pref : ' + st.settings.canary);
+    const stored = st.settings || {};
+    console.log('Stored prefs       : canary=' + !!stored.canary + ' supplement=' + !!stored.supplement + ' policy=' + (stored.preset || (stored.policyText ? 'custom' : 'default')));
     if (st.backup) {
       if (st.backup.patchedWithoutBackup.length) console.log('Warning            : ' + st.backup.patchedWithoutBackup.length + ' patched file(s) have no backup entry (revert will miss them; run adopt --from <old backup dir>)');
       if (st.backup.missingBackups.length) console.log('Warning            : ' + st.backup.missingBackups.length + ' backup file(s) missing');
@@ -193,16 +214,19 @@ function main() {
     return 1;
   }
 
-  let policy = DEFAULT_POLICY;
+  let policy;
   if (opts.policyFile) {
     policy = fs.readFileSync(path.resolve(opts.policyFile), 'utf8').replace(/\r\n/g, '\n');
   }
+  const preset = opts.preset;
 
   const runOnce = () => apply({
     userDir,
     resourcesDirs,
     policy,
+    preset,
     canary: opts.canary,
+    supplement: opts.supplement,
     patchTemplates,
     dryRun: !!opts.dryRun,
   });

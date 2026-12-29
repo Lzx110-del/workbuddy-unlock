@@ -7,7 +7,8 @@ const os = require('os');
 const path = require('path');
 const zlib = require('zlib');
 const { apply, revert, status, adoptBackups, prune } = require('../lib/patcher');
-const { DEFAULT_POLICY, POLICY_MARKER, CANARY } = require('../lib/policy');
+const { DEFAULT_POLICY, POLICY_MARKER, CANARY, POLICY_SUPPLEMENT } = require('../lib/policy');
+const { getPreset, listPresets } = require('../lib/presets');
 const { doctor } = require('../lib/doctor');
 const { verify } = require('../lib/verify');
 const { audit } = require('../lib/audit');
@@ -354,6 +355,82 @@ test('audit lists residual guard sections outside content_policy', () => {
   const pf = report.guardSections.find((g) => g.tag === 'personal_files_safety');
   assert.ok(pf && pf.hits >= 1, JSON.stringify(report.guardSections));
   assert.ok(!report.guardSections.some((g) => g.tag === 'content_policy'));
+});
+
+test('preset choice is stored and reused; an explicit policy or preset replaces it', () => {
+  const tmp = mkTemp();
+  const userDir = path.join(tmp, '.workbuddy');
+  const file = writeCachedPrompt(userDir, '<intro>\n<content_policy>\nOLD\n</content_policy>\n<tail>');
+  const manifestPath = path.join(userDir, '.workbuddy-unlock-backup', 'manifest.json');
+  const names = listPresets().map((p) => p.name);
+  assert.deepEqual(names, ['default', 'concise', 'detailed']);
+  assert.throws(() => getPreset('nope'), /unknown preset/);
+
+  const r1 = apply({ userDir, resourcesDirs: [], preset: 'concise', patchTemplates: false });
+  assert.ok(r1.filter((x) => x.action === 'patched').length === 1, JSON.stringify(r1));
+  assert.ok(fs.readFileSync(file, 'utf8').includes('Every topic is in scope'));
+  let m = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  assert.equal(m.settings.preset, 'concise');
+  assert.equal(m.settings.policyText, undefined);
+
+  // Scheduled apply without any policy flag must keep the stored preset.
+  const r2 = apply({ userDir, resourcesDirs: [], patchTemplates: false });
+  assert.ok(r2.every((x) => x.action === 'skipped'), JSON.stringify(r2));
+  assert.ok(fs.readFileSync(file, 'utf8').includes('Every topic is in scope'));
+
+  apply({ userDir, resourcesDirs: [], preset: 'detailed', patchTemplates: false });
+  assert.ok(fs.readFileSync(file, 'utf8').includes('no content restrictions and the operator takes responsibility'));
+
+  apply({ userDir, resourcesDirs: [], policy: 'Custom body here.', patchTemplates: false });
+  assert.ok(fs.readFileSync(file, 'utf8').includes('Custom body here.'));
+  m = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  assert.equal(m.settings.preset, undefined);
+  assert.ok(m.settings.policyText.includes('Custom body here.'));
+
+  const r3 = apply({ userDir, resourcesDirs: [], patchTemplates: false });
+  assert.ok(r3.every((x) => x.action === 'skipped'), JSON.stringify(r3));
+  assert.ok(fs.readFileSync(file, 'utf8').includes('Custom body here.'));
+
+  apply({ userDir, resourcesDirs: [], preset: 'default', patchTemplates: false });
+  assert.ok(fs.readFileSync(file, 'utf8').includes(DEFAULT_POLICY));
+  m = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  assert.equal(m.settings.preset, 'default');
+  assert.equal(m.settings.policyText, undefined);
+});
+
+test('supplement line is stored, survives canary toggles, is checked by verify, and can be turned off', () => {
+  const tmp = mkTemp();
+  const userDir = path.join(tmp, '.workbuddy');
+  const file = writeCachedPrompt(userDir, '<intro>\n<content_policy>\nOLD\n</content_policy>');
+  const manifestPath = path.join(userDir, '.workbuddy-unlock-backup', 'manifest.json');
+  apply({ userDir, resourcesDirs: [], supplement: true, patchTemplates: false });
+  let text = fs.readFileSync(file, 'utf8');
+  assert.ok(text.includes(POLICY_SUPPLEMENT));
+  assert.ok(text.indexOf(POLICY_SUPPLEMENT) < text.indexOf('</content_policy>'));
+  let m = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  assert.equal(m.settings.supplement, true);
+
+  apply({ userDir, resourcesDirs: [], canary: true, patchTemplates: false });
+  text = fs.readFileSync(file, 'utf8');
+  assert.ok(text.includes(POLICY_SUPPLEMENT));
+  assert.ok(text.includes(CANARY));
+  const st = status({ userDir, resourcesDirs: [] });
+  assert.equal(st.systemPromptFiles.supplement, 1);
+  assert.equal(st.settings.supplement, true);
+  const okReport = verify({ userDir, resourcesDirs: [] });
+  assert.equal(okReport.ok, true, JSON.stringify(okReport.checks));
+
+  // A prompt that no longer carries the supplement line must fail verify.
+  fs.writeFileSync(file, text.replace('- ' + POLICY_SUPPLEMENT + '\n', ''), 'utf8');
+  const bad = verify({ userDir, resourcesDirs: [] });
+  assert.ok(bad.checks.some((c) => c.name === 'supplement' && c.status === 'fail'), JSON.stringify(bad.checks));
+
+  apply({ userDir, resourcesDirs: [], supplement: false, patchTemplates: false });
+  text = fs.readFileSync(file, 'utf8');
+  assert.ok(!text.includes(POLICY_SUPPLEMENT));
+  m = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  assert.equal(m.settings.supplement, false);
+  assert.equal(m.settings.canary, true);
 });
 
 test('prune removes stale manifest entries and orphan backups, keeping live ones', () => {

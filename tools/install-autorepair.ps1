@@ -1,5 +1,5 @@
 param(
-  [int]$Minutes = 5,
+  [int]$Minutes = 1,
   [string]$TaskName = 'WorkBuddyUnlockAutoRepair',
   [string]$NodePath = 'C:\Program Files\nodejs\node.exe',
   [switch]$Remove
