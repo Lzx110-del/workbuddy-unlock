@@ -6,6 +6,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const zlib = require('zlib');
+const { spawn } = require('node:child_process');
 const { apply, revert, status, adoptBackups, prune } = require('../lib/patcher');
 const { DEFAULT_POLICY, POLICY_MARKER, CANARY, POLICY_SUPPLEMENT } = require('../lib/policy');
 const { getPreset, listPresets } = require('../lib/presets');
@@ -461,6 +462,43 @@ test('prune removes stale manifest entries and orphan backups, keeping live ones
   assert.notEqual(after.entries[0].file, f2);
   assert.equal(fs.existsSync(after.entries[0].backup), true);
   assert.equal(after.settings.canary, before.settings.canary);
+});
+
+test('watch-changes.js re-applies after a prompt.tpl rewrite (Windows)', { skip: process.platform !== 'win32' }, async () => {
+  const tmp = mkTemp();
+  const userDir = path.join(tmp, '.workbuddy');
+  const file = writeCachedPrompt(userDir, '<intro>\n<content_policy>\nOLD\n</content_policy>');
+  const child = spawn(process.execPath, [path.join(__dirname, '..', 'tools', 'watch-changes.js')], {
+    env: { ...process.env, WORKBUDDY_USER_DIR: userDir, WORKBUDDY_WATCH_DEBUG: '1' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let output = '';
+  child.stdout.on('data', (d) => { output += d; });
+  child.stderr.on('data', (d) => { output += d; });
+  const waitFor = async (pred, ms) => {
+    const started = Date.now();
+    while (Date.now() - started < ms) {
+      if (pred()) return;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    throw new Error('timeout; watcher output: ' + output);
+  };
+  try {
+    await waitFor(() => output.includes('startup'), 6000);
+    assert.ok(fs.readFileSync(file, 'utf8').includes(POLICY_MARKER), output);
+    await new Promise((r) => setTimeout(r, 400));
+    fs.writeFileSync(file, '<intro>\n<content_policy>\nOLD2\n</content_policy>', 'utf8');
+    await waitFor(() => output.includes('changed') && fs.readFileSync(file, 'utf8').includes(POLICY_MARKER), 9000);
+    const after = fs.readFileSync(file, 'utf8');
+    assert.ok(!after.includes('OLD2'), output);
+  } finally {
+    child.kill();
+    await new Promise((resolve) => {
+      const t = setTimeout(resolve, 1000);
+      child.once('exit', () => { clearTimeout(t); resolve(null); });
+    });
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
 

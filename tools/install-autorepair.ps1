@@ -1,24 +1,41 @@
 param(
-  [int]$Minutes = 1,
   [string]$TaskName = 'WorkBuddyUnlockAutoRepair',
-  [string]$NodePath = 'C:\Program Files\nodejs\node.exe',
   [switch]$Remove
 )
 $ErrorActionPreference = 'Stop'
+$runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+$valueName = 'WorkBuddyUnlockWatcher'
+$legacyTask = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+$marker = 'workbuddy-unlock.*(watch-changes\.js|run-hidden\.vbs)'
+
 if ($Remove) {
-  & schtasks.exe /Delete /TN $TaskName /F
-  exit $LASTEXITCODE
+  Remove-ItemProperty -Path $runKey -Name $valueName -ErrorAction SilentlyContinue
+  if ($legacyTask) { Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false }
+  Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match $marker } |
+    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+  Write-Host 'Removed the hidden WorkBuddy prompt watcher (HKCU Run + legacy scheduled task).'
+  exit 0
 }
-if (-not (Test-Path -LiteralPath $NodePath)) {
-  $c = Get-Command node.exe -ErrorAction SilentlyContinue
-  if ($c) { $NodePath = $c.Source }
+
+$vbs = Join-Path $PSScriptRoot 'run-hidden.vbs'
+$watcher = Join-Path $PSScriptRoot 'watch-changes.js'
+foreach ($f in @($vbs, $watcher)) {
+  if (-not (Test-Path -LiteralPath $f)) { throw ('missing ' + $f) }
 }
-if (-not (Test-Path -LiteralPath $NodePath)) { throw 'node.exe not found; pass -NodePath' }
-$root = Split-Path -Parent $PSScriptRoot
-$cli = Join-Path $root 'bin\workbuddy-unlock.js'
-$action = New-ScheduledTaskAction -Execute $NodePath -Argument ('"' + $cli + '" apply --canary --quiet')
-$trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes $Minutes)
-$settings = New-ScheduledTaskSettingsSet -Hidden -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 10) -MultipleInstances IgnoreNew
-$principal = New-ScheduledTaskPrincipal -UserId ([System.Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive
-Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Force | Out-Null
-Write-Host ('Installed scheduled task ' + $TaskName + ' every ' + $Minutes + ' min -> node.exe ' + $cli + ' apply --canary --quiet (hidden, no cmd wrapper)')
+
+# The old every-minute scheduled task ran node.exe directly and flashed a console window.
+if ($legacyTask) { Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false }
+
+# Restart any previously installed watcher so it picks up the current script.
+Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match $marker } |
+  ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+
+$wscript = Join-Path $env:WINDIR 'System32\wscript.exe'
+$command = '"' + $wscript + '" //B "' + $vbs + '"'
+Set-ItemProperty -Path $runKey -Name $valueName -Value $command
+Start-Process -FilePath $wscript -ArgumentList @('//B', ('"' + $vbs + '"')) -WindowStyle Hidden
+
+Write-Host 'Installed the hidden WorkBuddy prompt watcher.'
+Write-Host ('  Run key: HKCU\Software\Microsoft\Windows\CurrentVersion\Run\' + $valueName)
+Write-Host ('  Watcher: ' + $watcher + ' (patches only when .tpl files change)')
+Write-Host '  At logon wscript starts the Node watcher with a hidden window; no scheduled task is used.'
